@@ -69,7 +69,18 @@ export async function POST(request: Request) {
 			);
 		}
 
-		await appendInquiryToGoogleSheet(payload);
+		try {
+			await appendInquiryToGoogleSheet(payload);
+		} catch {
+			return NextResponse.json(
+				{
+					success: true,
+					sheetSynced: false,
+					warning: "Inquiry saved, but Google Sheets sync failed",
+				},
+				{ status: 201 }
+			);
+		}
 
 		return NextResponse.json({ success: true }, { status: 201 });
 	} catch (error) {
