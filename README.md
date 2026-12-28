@@ -19,7 +19,7 @@ PostgreSQL · Google Sheets API v4 (`googleapis`) · Zod
 
 | Route / module | Purpose |
 |---|---|
-| `POST /api/sync/google-inventory` | Pulls the inventory sheet and upserts it into the `inventory` table (optionally protected by a shared token) |
+| `POST /api/sync/google-inventory` | Pulls the inventory sheet and upserts it into the `inventory` table (protected by the `GOOGLE_SYNC_TOKEN` shared secret, sent as `x-sync-token`) |
 | `POST /api/webhook/stock-update` | Webhook that triggers the same sheet-to-database sync when stock changes |
 | `POST /api/inquiry` | Validates a customer inquiry, stores it in `inquiries`, and appends it to an inquiries sheet |
 | `lib/google/sheets.ts` | Typed Sheets client (service-account auth) |

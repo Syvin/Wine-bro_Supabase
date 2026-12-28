@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createServiceSupabaseClient } from "@/lib/supabase";
 import { appendInquiryToGoogleSheet } from "@/lib/google/sheets";
 import type { InquiryInsert } from "@/types/database";
+import { isTimeoutLikeError } from "@/lib/http/errors";
 
 const inquirySchema = z.object({
 	full_name: z
@@ -23,78 +24,88 @@ const inquirySchema = z.object({
 		.max(4000, "Message must be 4000 characters or fewer"),
 });
 
-function isTimeoutLikeError(error: unknown): boolean {
-	const message = error instanceof Error ? error.message.toLowerCase() : "";
-	return message.includes("timeout") || message.includes("timed out");
+function timeoutResponse() {
+	return NextResponse.json(
+		{ error: "Database timeout. Please retry.", code: "DB_TIMEOUT" },
+		{ status: 504 }
+	);
+}
+
+function serverErrorResponse() {
+	return NextResponse.json(
+		{ error: "We couldn't save your inquiry. Please try again later." },
+		{ status: 500 }
+	);
 }
 
 export async function POST(request: Request) {
+	// Problems with the request itself are the visitor's to fix (400).
+	let body: unknown;
+	try {
+		body = await request.json();
+	} catch {
+		return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+	}
+
+	const parsed = inquirySchema.safeParse(body);
+	if (!parsed.success) {
+		return NextResponse.json(
+			{
+				error: "Validation failed",
+				details: parsed.error.flatten(),
+			},
+			{ status: 400 }
+		);
+	}
+
+	const payload: InquiryInsert = {
+		full_name: parsed.data.full_name,
+		email: parsed.data.email,
+		wine_id: parsed.data.wine_id,
+		message: parsed.data.message,
+		status: "new",
+	};
+
+	// Anything that fails from here on is on our side (5xx), not the visitor's.
 	try {
 		const supabase = createServiceSupabaseClient();
-
-		const body = await request.json();
-		const parsed = inquirySchema.safeParse(body);
-
-		if (!parsed.success) {
-			return NextResponse.json(
-				{
-					error: "Validation failed",
-					details: parsed.error.flatten(),
-				},
-				{ status: 400 }
-			);
-		}
-
-		const payload: InquiryInsert = {
-			full_name: parsed.data.full_name,
-			email: parsed.data.email,
-			wine_id: parsed.data.wine_id,
-			message: parsed.data.message,
-			status: "new",
-		};
-
 		const { error } = await supabase.from("inquiries").insert(payload);
 
 		if (error) {
 			if (isTimeoutLikeError(error)) {
-				return NextResponse.json(
-					{ error: "Database timeout. Please retry.", code: "DB_TIMEOUT" },
-					{ status: 400 }
-				);
+				return timeoutResponse();
 			}
 
-			return NextResponse.json(
-				{ error: "Failed to create inquiry" },
-				{ status: 400 }
-			);
-		}
+			// 23503: foreign key violation, i.e. wine_id doesn't match a wine.
+			if (error.code === "23503") {
+				return NextResponse.json({ error: "Unknown wine_id" }, { status: 400 });
+			}
 
-		try {
-			await appendInquiryToGoogleSheet(payload);
-		} catch {
-			return NextResponse.json(
-				{
-					success: true,
-					sheetSynced: false,
-					warning: "Inquiry saved, but Google Sheets sync failed",
-				},
-				{ status: 201 }
-			);
+			console.error("Failed to insert inquiry", error);
+			return serverErrorResponse();
 		}
-
-		return NextResponse.json({ success: true }, { status: 201 });
 	} catch (error) {
 		if (isTimeoutLikeError(error)) {
-			return NextResponse.json(
-				{ error: "Database timeout. Please retry.", code: "DB_TIMEOUT" },
-				{ status: 400 }
-			);
+			return timeoutResponse();
 		}
 
-		if (error instanceof SyntaxError) {
-			return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
-		}
-
-		return NextResponse.json({ error: "Invalid inquiry request" }, { status: 400 });
+		console.error("Inquiry request failed", error);
+		return serverErrorResponse();
 	}
+
+	try {
+		await appendInquiryToGoogleSheet(payload);
+	} catch (error) {
+		console.error("Inquiry saved but Google Sheets sync failed", error);
+		return NextResponse.json(
+			{
+				success: true,
+				sheetSynced: false,
+				warning: "Inquiry saved, but Google Sheets sync failed",
+			},
+			{ status: 201 }
+		);
+	}
+
+	return NextResponse.json({ success: true }, { status: 201 });
 }
